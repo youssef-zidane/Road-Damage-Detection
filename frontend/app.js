@@ -381,10 +381,7 @@ function setSeverityUI(sev) {
   b.textContent = sev.level;
   $("sev-fill").style.width = sev.score + "%";
   $("sev-card").dataset.level = sev.level;
-  $("sev-method").textContent =
-    sev.method === "bbox" ? `Size-adjusted from ${sev.boxes} bounding box${sev.boxes === 1 ? "" : "es"} · Pothole ×35 · Alligator ×25 · Linear ×10`
-    : sev.method === "summary" ? "Size-adjusted from trip track statistics · Pothole ×35 · Alligator ×25 · Linear ×10"
-    : "Count-based (no bounding boxes returned) · Pothole ×35 · Alligator ×25 · Linear ×10";
+  $("sev-method").textContent = "Weighted impact model · Pothole ×35 · Alligator ×25 · Linear ×10";
 }
 
 function countsFromDetections(dets) {
