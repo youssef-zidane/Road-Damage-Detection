@@ -747,10 +747,8 @@ function setMapTheme(t) {
   const dark = t === "dark";
   mapState.tiles = L.tileLayer(dark ? TILE_DARK : TILE_LIGHT, {
     maxZoom: 19,
-    subdomains: "abcd",
-    attribution: dark
-      ? '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a>'
-      : '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+    maxNativeZoom: dark ? 16 : 18,
+    attribution: "&copy; OpenStreetMap &copy; Esri",
   }).addTo(mapState.map);
 }
 
@@ -767,7 +765,6 @@ function ensureMap() {
   mapState.map = L.map("map", {
     zoomControl: true,
     dragging: true,
-    touchZoom: true,
     scrollWheelZoom: "center",
     touchZoom: false,
   }).setView([start.lat, start.lng], 13);
@@ -775,7 +772,8 @@ function ensureMap() {
   setMapTheme(document.documentElement.dataset.theme);
   mapState.layer = L.layerGroup().addTo(mapState.map);
   renderMapMarkers(true);
-  setTimeout(() => { mapState.map.invalidateSize(); fitAllMarkers(); }, 80);
+  setTimeout(() => { mapState.map.invalidateSize(); }, 80);
+  $("map-locate").click();
 }
 
 function pinIcon(e) {
