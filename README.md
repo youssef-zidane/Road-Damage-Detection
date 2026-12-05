@@ -7,7 +7,6 @@ An end-to-end Computer Vision, MLOps, and Commercial Road Inspection platform po
 ## 🌐 Live Cloud Deployment
 The entire system is fully deployed in the cloud and ready to use directly in the browser with zero local setup required:
 * **Interactive Web Dashboard (Frontend):** [RoadGuard AI Live Demo (GitHub Pages)](https://mohameddokun.github.io/Road_Damage_Detector/)
-* **Backup Live Mirror:** [RoadGuard AI Mirror](https://aliaa-mohamed47.github.io/Road-Damage-Detection-System/)
 * **Cloud Inference API & Swagger Docs (Backend):** [FastAPI on Microsoft Azure Container Apps](https://road-damage-api.lemoncoast-6fffcba2.uaenorth.azurecontainerapps.io/docs)
 
 ---
