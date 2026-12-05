@@ -1,20 +1,32 @@
-# 🛣️ Automated Road Damage Detection & Assessment System (YOLOv11m + Azure)
+# 🛡️ RoadGuard AI — Automated Road Damage Detection & Inspection System
 
-An end-to-end Computer Vision and MLOps system for detecting, classifying, and assessing road surface damages (**Longitudinal Cracks**, **Transverse Cracks**, **Alligator Cracks**, and **Potholes**) across images, recorded videos, and live camera streams.
+An end-to-end Computer Vision, MLOps, and Commercial Road Inspection platform powered by **YOLOv11m** and **CLAHE** image enhancement. It detects, classifies, geolocates, and scores road surface hazards (**Longitudinal Cracks**, **Transverse Cracks**, **Alligator Cracks**, and **Potholes**) across live camera feeds, recorded trip videos, and road images—generating actionable maintenance reports for municipalities and infrastructure agencies.
 
 ---
 
-## 🌐 Live Deployment Links
-* **Interactive Web Dashboard (Frontend):** [Live Demo on GitHub Pages](https://mohameddokun.github.io/Road_Damage_Detector/)
-* **REST API & Swagger Docs (Backend):** [FastAPI on Azure Container Apps](https://road-damage-api.lemoncoast-6fffcba2.uaenorth.azurecontainerapps.io/docs)
+## 🌐 Live Cloud Deployment
+The entire system is fully deployed in the cloud and ready to use directly in the browser with zero local setup required:
+* **Interactive Web Dashboard (Frontend):** [RoadGuard AI Live Demo (GitHub Pages)](https://mohameddokun.github.io/Road_Damage_Detector/)
+* **Backup Live Mirror:** [RoadGuard AI Mirror](https://aliaa-mohamed47.github.io/Road-Damage-Detection-System/)
+* **Cloud Inference API & Swagger Docs (Backend):** [FastAPI on Microsoft Azure Container Apps](https://road-damage-api.lemoncoast-6fffcba2.uaenorth.azurecontainerapps.io/docs)
+
+---
+
+## ✨ Key Commercial & Technical Features
+* **Real-Time Live Drive Co-Pilot:** Streams camera feeds via WebSockets (`/ws/live`) directly to the Azure cloud backend for instant hazard detection with real-time audio alerts and visual edge warnings.
+* **Image & Video Trip Inspection:** Processes individual road images and full dashcam trip videos with annotated bounding boxes, confidence scores, and frame-by-frame damage breakdowns.
+* **Live GPS Hazard Mapping:** Automatically captures device GPS coordinates and plots color-coded severity pins on an interactive dark-mode map.
+* **Weighted Severity Scoring (0–100):** Evaluates road condition (`Good`, `Fair`, `Dangerous`) and severity levels (`LOW`, `MEDIUM`, `HIGH`) using a weighted impact model (`Pothole ×35`, `Alligator Crack ×25`, `Linear Cracks ×10`).
+* **Before / After Road Comparison:** Interactive split-screen comparison slider and delta analysis table measuring road deterioration or post-maintenance improvement percentages.
+* **Persistent Hazard Log & Official Reporting:** Filterable inspection history (`High Severity`, `Potholes D40`, `Today`) with one-click export to **PDF Inspection Reports** (including annotated imagery and GPS coordinates) and **CSV** datasets.
 
 ---
 
 ## 🏗️ System Architecture
-1. **Deep Learning & Preprocessing:** Fine-tuned **YOLOv11m** (`imgsz=800`) enhanced with **CLAHE** (Contrast Limited Adaptive Histogram Equalization) and **Test-Time Augmentation (TTA)** to improve low-contrast crack and pothole visibility.
+1. **Deep Learning & Preprocessing:** Fine-tuned **YOLOv11m** (`imgsz=800`) enhanced with **CLAHE** (Contrast Limited Adaptive Histogram Equalization) and **Test-Time Augmentation (TTA)** for low-light and shadow resilience.
 2. **Experiment Tracking:** All training iterations and class-level progressions tracked and logged via **MLflow**.
-3. **Backend Inference Engine:** Built with **FastAPI** and **OpenCV**, containerized using **Docker**, and deployed on **Microsoft Azure Container Apps** (4 GB RAM).
-4. **Frontend Dashboard:** Responsive web application hosted on **GitHub Pages** supporting image upload, video analysis, live camera detection, real-time FPS tracking, and road condition classification (`Good`, `Fair`, `Poor`).
+3. **Cloud Backend Inference Engine:** Built with **FastAPI**, **OpenCV**, and WebSockets, containerized using **Docker**, and hosted live on **Microsoft Azure Container Apps** (4 GB RAM) — pre-configured and connected automatically to the frontend.
+4. **Frontend Dashboard:** Responsive dark-mode web application hosted on **GitHub Pages** integrating **Leaflet.js**, HTML5 Geolocation, Web Audio & Speech Synthesis APIs, and **jsPDF**. Open the live URL or `frontend/index.html` directly in any browser to start inspecting immediately.
 
 ---
 
@@ -31,21 +43,10 @@ Trained and evaluated on the **RDD2022** dataset across 4 road damage classes:
 
 ## 📂 Repository Structure
 ```text
-├── backend/              # FastAPI server, YOLO inference pipeline (CLAHE), & Dockerfile
-├── frontend/             # Web dashboard UI (HTML, CSS, JavaScript) linked to Azure API
-├── training_and_mlflow/  # Model training notebooks, MLflow logging scripts, & comparison charts
+├── backend/              # FastAPI server, WebSocket stream, YOLO + CLAHE pipeline & Dockerfile (Deployed on Azure)
+├── frontend/             # Commercial inspection dashboard UI (HTML, CSS, JS) connected to Azure API
+├── training_and_mlflow/  # Model training notebooks, MLflow logging scripts & comparison charts
 ├── demo_results/         # Real-world inference screenshots on unseen test images
+├── index.html            # Root redirect to frontend dashboard
 └── README.md             # Project documentation and deployment guide
 ```
-
----
-
-## 🚀 Run Locally (Optional)
-### 1. Backend (FastAPI)
-```bash
-cd backend
-pip install -r requirements.txt
-uvicorn main:app --host 0.0.0.0 --port 8000
-```
-### 2. Frontend
-Open `frontend/index.html` directly in any browser or serve it via Live Server.
