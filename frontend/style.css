@@ -223,3 +223,59 @@ button{font-family:inherit;color:inherit;cursor:pointer;border:0;background:none
 
 @media(max-width:600px){.pill{font-size:.76rem;padding:8px 11px}.nav-btn{padding:7px 8px;font-size:.62rem}.nav-btn span{font-size:1.1rem}.controls{width:100%}.delta{font-size:1.3rem}}
 @media(prefers-reduced-motion:reduce){.radar::after,.gauge{animation:none!important}}
+
+/* repair budget */
+.budget-card .panel-head{gap:8px}
+.budget-main{display:flex;align-items:baseline;gap:8px;margin-bottom:10px;flex-wrap:wrap}
+.budget-main span{font-size:2.6rem;font-weight:700;line-height:1;color:var(--acc);font-variant-numeric:tabular-nums}
+.budget-main small{color:var(--muted);font-size:.85rem}
+.cost-list{list-style:none;font-size:.84rem;font-variant-numeric:tabular-nums}
+.cost-list li{display:grid;grid-template-columns:1fr auto minmax(64px,auto);gap:12px;padding:6px 0;border-bottom:1px solid var(--line)}
+.cost-list em{font-style:normal;color:var(--muted)}
+.cost-list b{text-align:right}
+.budget-log{margin-top:10px}
+.budget-log b{color:var(--text)}
+.rates{margin-top:10px;font-size:.82rem}
+.rates summary{cursor:pointer;color:var(--acc);font-weight:600}
+.rate-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:10px 0}
+.rate-grid label{display:flex;flex-direction:column;justify-content:space-between;gap:4px;color:var(--muted);font-size:.74rem}
+.rate-grid input{width:100%;padding:8px 10px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--text);font:600 .9rem var(--font)}
+.cost-tag{font-weight:700;color:var(--acc);font-variant-numeric:tabular-nums}
+
+/* deduplication badges */
+.confirm-badge{display:inline-block;padding:2px 9px;border-radius:999px;font-size:.7rem;font-weight:700;background:var(--acc);color:var(--acc-ink);white-space:nowrap}
+.rg-pin-wrap .rg-badge{position:absolute;top:-8px;right:-10px;min-width:20px;padding:1px 4px;border-radius:9px;background:var(--acc);color:var(--acc-ink);font:700 10px/14px var(--font);font-style:normal;text-align:center;border:1px solid #fff}
+
+/* model & MLOps insights */
+.insights{width:min(960px,calc(100vw - 20px));max-height:calc(100dvh - 24px);margin:auto;padding:0;border-radius:22px;border:1px solid var(--line);background:var(--card-solid);color:var(--text);box-shadow:var(--shadow);overflow:auto}
+.insights::backdrop{background:rgba(2,5,11,.72);backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px)}
+.insights-body{padding:18px}
+.insights-head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:14px}
+.insights h2{font-size:1.2rem}
+.insights h3{font-size:.95rem;color:var(--muted);font-weight:600;margin:18px 0 10px}
+.insights h4{font-size:.95rem}
+.gains,.why,.charts{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(260px,1fr))}
+.gains div,.run,.why article,.per-class,.charts figure{background:var(--bg);border:1px solid var(--line);border-radius:14px;padding:12px 14px}
+.gains b{display:block;font-size:1.7rem;color:var(--good);line-height:1.2}
+.gains small{color:var(--muted)}
+.runs{display:grid;gap:10px}
+@media(min-width:720px){.runs{grid-template-columns:repeat(3,1fr)}}
+.run{display:flex;flex-direction:column;gap:8px}
+.run>small{color:var(--muted);font-weight:700}
+.run .meta{flex:1}
+.run.final{border-color:var(--acc);box-shadow:0 0 20px color-mix(in srgb,var(--acc) 25%,transparent)}
+.metric-bar{display:grid;grid-template-columns:1fr auto;gap:4px 10px;font-size:.82rem}
+.metric-bar b{color:var(--acc);font-variant-numeric:tabular-nums}
+.metric-bar div{grid-column:1/3;height:8px;border-radius:99px;background:var(--line);overflow:hidden}
+.metric-bar i{display:block;height:100%;border-radius:99px;background:var(--acc)}
+.metric-bar.pothole b{color:var(--danger)}
+.metric-bar.pothole i{background:var(--danger)}
+.per-class{display:flex;flex-direction:column;gap:10px}
+.why p{font-size:.84rem;color:var(--muted);margin-top:6px}
+.charts figcaption{font-size:.8rem;color:var(--muted);margin-top:8px;text-align:center}
+.chart-slot{display:grid;place-items:center;min-height:180px}
+.chart-slot img{max-width:100%;height:auto;border-radius:8px;background:#fff}
+.chart-slot p{display:none}
+.chart-slot.missing{border:2px dashed color-mix(in srgb,var(--acc) 45%,transparent);border-radius:10px;padding:14px;text-align:center;color:var(--muted);font-size:.82rem}
+.chart-slot.missing img{display:none}
+.chart-slot.missing p{display:block;overflow-wrap:anywhere}

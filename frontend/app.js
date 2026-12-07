@@ -11,8 +11,15 @@ const CLASSES = ["D00", "D10", "D20", "D40"];
 const SEV_WEIGHTS = { D00: 10, D10: 10, D20: 25, D40: 35 }; // impact weight per damage
 const SEV_SCALE = 45;                                       // saturation constant for 0–100 mapping
 const SEV_LEVELS = { MEDIUM: 35, HIGH: 65 };                // LOW < 35 ≤ MEDIUM < 65 ≤ HIGH
-const LOG_KEY = "rg-hazard-log-v1";
+const LOG_KEY = "rg-hazard-log-v2";                       // one record per damage class per location
+const LOG_KEY_V1 = "rg-hazard-log-v1";                    // older format, migrated once on first load
 const LOG_MAX = 500;
+const LAST_KEY = "rg-last-inspection-v1";
+const RATES_KEY = "rg-rates-v1";
+const DEFAULT_RATES = { D00: 400, D10: 400, D20: 900, D40: 1500 }; // EGP per detected damage
+const DEDUP_RADIUS_M = 5;          // same class within this distance = same hazard
+const GPS_TRUST_ACC_M = 30;        // device fixes worse than this are not trusted for cross-scan merging
+const SIGHTING_GAP_MS = 8000;      // live: must be out of view this long to count as a new confirmation
 const FALLBACK_GPS = { lat: 30.0444, lng: 31.2357, label: "Cairo, Egypt" };
 const TILE_LIGHT = "https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}";
 const TILE_DARK = "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}";
@@ -25,7 +32,12 @@ const gps = { last: null, watchId: null };
 let hazardLog = [];
 let logFilter = "all";
 let lastAnnotatedUrl = null;
-let liveBaseline = {};
+let liveSession = "live:0";
+let rates = { ...DEFAULT_RATES };
+let currentCounts = null;          // counts of the inspection shown in the side panel
+let currentSource = null;
+let lastInspection = null;         // most recent scan, used by the PDF summary
+let lastSig = "";                  // signature of the last announced hazard set
 
 // ==========================================
 // 1. Theme (Dark "Midnight Cockpit" / Light "Daylight Studio")
@@ -170,17 +182,106 @@ $("alarmToggle").addEventListener("click", () => {
 $("testAlarm").addEventListener("click", () => {
   getCtx();
   triggerAlarm("Caution! Pothole ahead.", true);
-  recordEntry({ source: "test", condition: "Test", sev: { score: 0, level: "LOW", method: "count" }, alert: "fired", note: "Test alarm (D40)" });
+  recordTestEntry();
 });
 
 // ==========================================
-// 4. Persistent Hazard Log (localStorage) + filters
+// 4. Maintenance Cost Estimator
 // ==========================================
-function loadLog() {
+function loadRates() {
+  const out = { ...DEFAULT_RATES };
   try {
-    const arr = JSON.parse(localStorage.getItem(LOG_KEY) || "[]");
-    return Array.isArray(arr) ? arr.filter((e) => e && e.id && e.ts) : [];
-  } catch (e) { return []; }
+    const saved = JSON.parse(localStorage.getItem(RATES_KEY) || "{}");
+    CLASSES.forEach((k) => { if (Number.isFinite(saved[k]) && saved[k] >= 0) out[k] = saved[k]; });
+  } catch (e) {}
+  return out;
+}
+function saveRates() {
+  try { localStorage.setItem(RATES_KEY, JSON.stringify(rates)); } catch (e) {}
+}
+function estimateCost(counts = {}) {
+  const lines = CLASSES.map((cls) => {
+    const qty = Math.max(0, Number(counts[cls]) || 0);
+    return { cls, qty, rate: rates[cls], cost: qty * rates[cls] };
+  });
+  return { lines, total: lines.reduce((s, l) => s + l.cost, 0) };
+}
+function money(n) { return Math.round(n).toLocaleString("en-US"); }
+// "Before" scans describe a past road state and test alarms are not damage, so neither is budgeted
+function inBudget(e) { return e.source !== "before" && e.source !== "test"; }
+function sumCounts(entries) {
+  const c = { D00: 0, D10: 0, D20: 0, D40: 0 };
+  entries.filter(inBudget).forEach((e) => CLASSES.forEach((k) => { c[k] += Number(e.counts?.[k]) || 0; }));
+  return c;
+}
+
+function renderBudget() {
+  const est = estimateCost(currentCounts || {});
+  $("budget-total").textContent = currentCounts ? money(est.total) : "--";
+  $("budget-scope").textContent = currentCounts
+    ? (currentSource === "live" ? "Live trip" : SRC_LABEL[currentSource] || "Scan")
+    : "Waiting";
+  est.lines.forEach((l) => {
+    $(`cost-qty-${l.cls}`).textContent = `×${l.qty}`;
+    $(`cost-${l.cls}`).textContent = money(l.cost);
+  });
+  $("budget-log-total").textContent = `${money(estimateCost(sumCounts(hazardLog)).total)} EGP`;
+}
+
+function syncRateInputs() {
+  CLASSES.forEach((k) => { $(`rate-${k}`).value = rates[k]; });
+}
+function ratesChanged() {
+  saveRates();
+  renderBudget();
+  renderLog();
+  renderMapMarkers();
+  refreshComparisonCost();
+}
+CLASSES.forEach((k) => {
+  $(`rate-${k}`).addEventListener("input", (e) => {
+    const v = Number(e.target.value);
+    if (e.target.value === "" || !Number.isFinite(v) || v < 0) return;
+    rates[k] = v;
+    ratesChanged();
+  });
+  $(`rate-${k}`).addEventListener("change", (e) => { e.target.value = rates[k]; });
+});
+$("rates-reset").addEventListener("click", () => {
+  rates = { ...DEFAULT_RATES };
+  syncRateInputs();
+  ratesChanged();
+});
+
+// ==========================================
+// 5. Persistent Hazard Log (localStorage), 5 m deduplication + filters
+// ==========================================
+function readArray(key) {
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw == null) return null;
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? arr.filter((e) => e && e.id && e.ts && e.counts) : [];
+  } catch (e) { return null; }
+}
+function loadLog() {
+  const current = readArray(LOG_KEY);
+  if (current) return current;
+  // migrate the old multi-class entries into per-class records, oldest first
+  hazardLog = [];
+  (readArray(LOG_KEY_V1) || []).slice().reverse().forEach((old) => {
+    const present = CLASSES.filter((k) => (old.counts[k] || 0) > 0);
+    if (!present.length) { hazardLog.unshift({ ...old, cls: null, detections_count: 1, lastTs: old.ts }); return; }
+    present.forEach((cls) => {
+      const counts = { D00: 0, D10: 0, D20: 0, D40: 0, [cls]: old.counts[cls] };
+      const sev = computeSeverity({ counts });
+      upsertHazard({
+        ...old, id: `${old.id}-${cls}`, cls, counts, total: counts[cls], score: sev.score, level: sev.level,
+        conf: null, detections_count: 1, lastTs: old.ts, scene: `v1:${old.id}`,
+      });
+    });
+  });
+  return hazardLog;
 }
 function saveLog() {
   try { localStorage.setItem(LOG_KEY, JSON.stringify(hazardLog)); } catch (e) {
@@ -189,40 +290,156 @@ function saveLog() {
     try { localStorage.setItem(LOG_KEY, JSON.stringify(hazardLog)); } catch (e2) {}
   }
 }
+function setLastInspection(info) {
+  lastInspection = info;
+  try { localStorage.setItem(LAST_KEY, JSON.stringify(info)); } catch (e) {}
+}
+function loadLastInspection() {
+  try {
+    const v = JSON.parse(localStorage.getItem(LAST_KEY) || "null");
+    return v && v.counts && v.ts ? v : null;
+  } catch (e) { return null; }
+}
 
-let lastSig = "";
-async function recordEntry({ source, counts = {}, condition = "-", sev = null, alert = "none", note = "" }) {
+// great-circle distance in meters
+function haversineM(lat1, lng1, lat2, lng2) {
+  const R = 6371000, rad = Math.PI / 180;
+  const dLat = (lat2 - lat1) * rad, dLng = (lng2 - lng1) * rad;
+  const a = Math.sin(dLat / 2) ** 2 + Math.cos(lat1 * rad) * Math.cos(lat2 * rad) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.min(1, Math.sqrt(a)));
+}
+function isTrustedFix(e) { return e.gps === "device" && e.acc != null && e.acc <= GPS_TRUST_ACC_M; }
+
+// Nearest record of the same class within DEDUP_RADIUS_M.
+// Accurate device fixes merge on distance alone. Simulated or coarse fixes (desktop testing)
+// carry no real position, so they also require the same scene (same file or same live session).
+function findDuplicate(rec) {
+  if (!rec.cls || rec.lat == null) return null;
+  const era = (e) => (e.source === "before" ? "before" : "current");
+  const trusted = isTrustedFix(rec);
+  let best = null, bestDist = Infinity;
+  hazardLog.forEach((e) => {
+    if (e.cls !== rec.cls || e.lat == null || era(e) !== era(rec)) return;
+    if (isTrustedFix(e) !== trusted) return;
+    if (!trusted && (e.gps !== rec.gps || e.scene !== rec.scene)) return;
+    const d = haversineM(rec.lat, rec.lng, e.lat, e.lng);
+    if (d <= DEDUP_RADIUS_M && d < bestDist) { best = e; bestDist = d; }
+  });
+  return best;
+}
+
+const CONDITION_RANK = { good: 1, fair: 2, poor: 3, dangerous: 4 };
+function worseCondition(a, b) {
+  return (CONDITION_RANK[String(b).toLowerCase()] || 0) > (CONDITION_RANK[String(a).toLowerCase()] || 0) ? b : a;
+}
+
+// Insert a new record or merge it into an existing one. Returns true if anything visible changed.
+function upsertHazard(rec, { continuous = false } = {}) {
+  const dup = findDuplicate(rec);
+  if (!dup) {
+    hazardLog.unshift(rec);
+    if (hazardLog.length > LOG_MAX) hazardLog.length = LOG_MAX;
+    return true;
+  }
+  const newSighting = !continuous || rec.lastTs - dup.lastTs > SIGHTING_GAP_MS;
+  const before = [dup.conf, dup.total, dup.score, dup.alert, dup.condition].join("|");
+
+  dup.lastTs = Math.max(dup.lastTs, rec.lastTs);
+  if (rec.conf != null) dup.conf = Math.max(dup.conf ?? 0, rec.conf);
+  dup.counts[rec.cls] = Math.max(dup.counts[rec.cls] || 0, rec.counts[rec.cls] || 0);
+  dup.total = dup.counts[rec.cls];
+  if (rec.score > dup.score) { dup.score = rec.score; dup.level = rec.level; dup.method = rec.method; }
+  dup.condition = worseCondition(dup.condition, rec.condition);
+  if (rec.alert === "fired") dup.alert = "fired";
+  if (rec.note) dup.note = rec.note;
+
+  const changed = newSighting || before !== [dup.conf, dup.total, dup.score, dup.alert, dup.condition].join("|");
+  if (newSighting) {
+    dup.detections_count = (dup.detections_count || 1) + 1;
+    dup.source = rec.source;
+    hazardLog.splice(hazardLog.indexOf(dup), 1);
+    hazardLog.unshift(dup); // most recently confirmed first
+  }
+  return changed;
+}
+
+function refreshLogViews() {
+  saveLog();
+  renderLog();
+  renderMapMarkers();
+  renderBudget();
+  updateExportButtons();
+}
+function makeId(ts) { return ts.toString(36) + Math.random().toString(36).slice(2, 7); }
+
+// Log one analysis result: one record per damage class present, each deduplicated by location.
+async function recordHazards({ source, data, sev = null, alert = "none", note = "", scene }) {
   const ts = Date.now();
-  const c = {};
-  CLASSES.forEach((k) => { c[k] = Number(counts[k]) || 0; });
-  const total = CLASSES.reduce((s, k) => s + c[k], 0);
-  const hazard = total > 0 || /poor|dangerous/i.test(String(condition));
+  const live = source === "live";
+  const dets = data.detections;
+  // live `counts` are cumulative for the trip, so log what is visible in this frame
+  const counts = live ? countsFromDetections(dets) : data.counts || {};
+  const present = CLASSES.filter((k) => (Number(counts[k]) || 0) > 0);
+  const condition = String(data.road_condition ?? "-");
+  if (live && !present.length) return;
 
-  // capture GPS whenever hazards are detected; otherwise reuse the last device fix (no prompt)
   let pos = null;
-  if (hazard) pos = await getPosition();
+  if (present.length) pos = await getPosition({ scene, maxAge: live ? 3000 : 20000 });
   else if (gps.last) pos = gps.last;
+  // brief GPS dropout while driving: skip this frame instead of pinning a simulated point
+  if (live && pos.src === "fallback" && gps.last && Date.now() - gps.last.ts < 30000) return;
 
-  const entry = {
-    id: ts.toString(36) + Math.random().toString(36).slice(2, 7),
-    ts, source,
-    condition: String(condition),
-    level: sev ? sev.level : "LOW",
-    score: sev ? sev.score : 0,
-    method: sev ? sev.method : "count",
-    counts: c, total, alert, note,
+  const base = {
+    ts, lastTs: ts, source, condition, alert, note, scene, detections_count: 1,
     lat: pos ? pos.lat : null,
     lng: pos ? pos.lng : null,
     acc: pos ? pos.acc : null,
     gps: pos ? pos.src : "none",
   };
-  hazardLog.unshift(entry);
+  if (lastInspection && lastInspection.scene === scene) {
+    setLastInspection({ ...lastInspection, lat: base.lat, lng: base.lng, acc: base.acc, gps: base.gps });
+  }
+
+  let changed = false;
+  if (!present.length) {
+    hazardLog.unshift({
+      ...base, id: makeId(ts), cls: null, conf: null, total: 0,
+      counts: { D00: 0, D10: 0, D20: 0, D40: 0 },
+      level: sev ? sev.level : "LOW", score: sev ? sev.score : 0, method: sev ? sev.method : "count",
+    });
+    if (hazardLog.length > LOG_MAX) hazardLog.length = LOG_MAX;
+    changed = true;
+  }
+  present.forEach((cls) => {
+    const only = { D00: 0, D10: 0, D20: 0, D40: 0, [cls]: Number(counts[cls]) };
+    const mine = Array.isArray(dets) ? dets.filter((d) => d.cls === cls) : null;
+    const clsSev = computeSeverity({
+      counts: only,
+      detections: mine || (dets && dets[cls] ? { [cls]: dets[cls] } : undefined),
+      image_width: data.image_width,
+      image_height: data.image_height,
+    });
+    const rec = {
+      ...base, id: makeId(ts), cls, counts: only, total: only[cls],
+      conf: mine && mine.length ? Math.max(...mine.map((d) => Number(d.conf) || 0)) : null,
+      level: clsSev.level, score: clsSev.score, method: clsSev.method,
+    };
+    if (upsertHazard(rec, { continuous: live })) changed = true;
+  });
+  if (changed) refreshLogViews();
+}
+
+function recordTestEntry() {
+  const ts = Date.now();
+  const pos = gps.last;
+  hazardLog.unshift({
+    id: makeId(ts), ts, lastTs: ts, source: "test", cls: null, conf: null, detections_count: 1,
+    condition: "Test", level: "LOW", score: 0, method: "count",
+    counts: { D00: 0, D10: 0, D20: 0, D40: 0 }, total: 0, alert: "fired", note: "Test alarm (D40)",
+    lat: pos ? pos.lat : null, lng: pos ? pos.lng : null, acc: pos ? pos.acc : null, gps: pos ? pos.src : "none",
+  });
   if (hazardLog.length > LOG_MAX) hazardLog.length = LOG_MAX;
-  saveLog();
-  renderLog();
-  renderMapMarkers();
-  updateExportButtons();
-  return entry;
+  refreshLogViews();
 }
 
 function filteredEntries() {
@@ -231,7 +448,7 @@ function filteredEntries() {
     logFilter === "all" ||
     (logFilter === "high" && e.level === "HIGH") ||
     (logFilter === "d40" && (e.counts?.D40 || 0) > 0) ||
-    (logFilter === "today" && new Date(e.ts).toDateString() === today)
+    (logFilter === "today" && new Date(e.lastTs || e.ts).toDateString() === today)
   );
 }
 
@@ -241,7 +458,7 @@ function renderLog() {
   $("fc-all").textContent = hazardLog.length;
   $("fc-high").textContent = hazardLog.filter((e) => e.level === "HIGH").length;
   $("fc-d40").textContent = hazardLog.filter((e) => (e.counts?.D40 || 0) > 0).length;
-  $("fc-today").textContent = hazardLog.filter((e) => new Date(e.ts).toDateString() === today).length;
+  $("fc-today").textContent = hazardLog.filter((e) => new Date(e.lastTs || e.ts).toDateString() === today).length;
 
   const list = filteredEntries();
   $("log-summary").textContent = `${list.length} of ${hazardLog.length} entries`;
@@ -252,9 +469,14 @@ function renderLog() {
     list.slice(0, 200).forEach((e) => {
       const li = el("li", `entry lvl-${e.level}`);
       const top = el("div", "e-row");
-      const time = el("time", null, new Date(e.ts).toLocaleString("en-US"));
+      const time = el("time", null, new Date(e.lastTs || e.ts).toLocaleString("en-US"));
       const sev = el("span", `sev-badge ${e.level}`, `${e.level} · ${e.score}`);
       top.append(time, sev, el("span", "tag", SRC_LABEL[e.source] || e.source));
+      if (e.detections_count > 1) {
+        const c = el("span", "confirm-badge", `Confirmed ×${e.detections_count}`);
+        c.title = `First seen ${fmtTs(e.ts)}`;
+        top.append(c);
+      }
       if (e.alert === "fired") top.append(el("span", "alert-tag", "🔔 Alert triggered"));
       else if (e.alert === "muted") top.append(el("span", "alert-tag muted", "Alarm muted / cooling down"));
 
@@ -266,6 +488,11 @@ function renderLog() {
         s.append(el("b", null, String(e.counts[k] || 0)));
         mid.append(s);
       });
+
+      if (e.conf != null) mid.append(el("span", "cnt", `Max conf ${Math.round(e.conf * 100)}%`));
+      if (e.total > 0) {
+        mid.append(el("span", "cost-tag", `${money(estimateCost(e.counts).total)} EGP${inBudget(e) ? "" : " (not budgeted)"}`));
+      }
 
       const bot = el("div", "e-row");
       if (e.lat != null) {
@@ -298,15 +525,14 @@ $$("#log-filters .chip").forEach((chip) => {
 $("clearLog").addEventListener("click", () => {
   if (hazardLog.length && !confirm("Clear all saved hazard log entries? This cannot be undone.")) return;
   hazardLog = [];
-  saveLog();
   lastSig = "";
-  renderLog();
-  renderMapMarkers();
-  updateExportButtons();
+  lastInspection = null;
+  try { localStorage.removeItem(LAST_KEY); } catch (e) {}
+  refreshLogViews();
 });
 
 // ==========================================
-// 5. Analytics, safety gauge, weighted severity & hazard evaluation
+// 6. Analytics, safety gauge, weighted severity & hazard evaluation
 // ==========================================
 let shownScore = 0;
 
@@ -390,7 +616,7 @@ function countsFromDetections(dets) {
   return c;
 }
 
-function updateAnalytics(data, source = "image") {
+function updateAnalytics(data, source = "image", scene = source) {
   const { counts = {}, fps = 0, road_condition = "Waiting" } = data || {};
   const classes = ["D00", "D10", "D20", "D40"];
   let total = 0;
@@ -424,20 +650,24 @@ function updateAnalytics(data, source = "image") {
   const hz = evaluateHazard(counts, road_condition);
   const alertState = hz.reasons.length ? (hz.fired ? "fired" : "muted") : "none";
 
-  if (source === "image" || source === "video") {
-    recordEntry({ source, counts, condition: road_condition, sev, alert: alertState });
-  } else if (source === "live" && hz.reasons.length && (hz.fired || hz.changed)) {
-    // pin only the damage that appeared since the previous live entry (counts are cumulative per trip)
-    const delta = {};
-    let any = 0;
-    CLASSES.forEach((c) => { delta[c] = Math.max(0, (counts[c] || 0) - (liveBaseline[c] || 0)); any += delta[c]; });
-    const entryCounts = any ? delta : countsFromDetections(data.detections);
-    liveBaseline = { ...counts };
-    const countSev = computeSeverity({ counts: entryCounts });
-    const entrySev = countSev.score > sev.score ? countSev : sev;
-    recordEntry({ source: "live", counts: entryCounts, condition: road_condition, sev: entrySev, alert: alertState, note: hz.sig });
-  }
+  showInspection({ source, counts, condition: road_condition, sev, scene });
+  recordHazards({ source, data, sev, alert: alertState, scene });
   return sev;
+}
+
+// feed the budget card and remember this scan for the PDF summary
+function showInspection({ source, counts, condition, sev, scene }) {
+  currentCounts = { ...counts };
+  currentSource = source;
+  const same = lastInspection && lastInspection.scene === scene &&
+    CLASSES.every((k) => (lastInspection.counts[k] || 0) === (counts[k] || 0));
+  const pos = same ? lastInspection : gps.last;
+  setLastInspection({
+    ts: Date.now(), source, scene, counts: currentCounts, condition: String(condition), score: sev.score, level: sev.level,
+    lat: pos ? pos.lat : null, lng: pos ? pos.lng : null, acc: pos ? pos.acc : null,
+    gps: same ? lastInspection.gps : pos ? pos.src : "none",
+  });
+  renderBudget();
 }
 
 function evaluateHazard(counts, cond) {
@@ -459,7 +689,7 @@ function evaluateHazard(counts, cond) {
 }
 
 // ==========================================
-// 6. Image Scan (POST /predict/image)
+// 7. Image Scan (POST /predict/image)
 // ==========================================
 const imageInput = $("image-input"), btnAnalyzeImage = $("btn-analyze-image");
 const imagePreview = $("image-preview"), imagePlaceholder = $("image-placeholder");
@@ -500,7 +730,7 @@ btnAnalyzeImage.addEventListener("click", async () => {
     imagePreview.src = annotatedUrl;
     $("image-download").href = annotatedUrl;
     $("image-actions").classList.remove("hidden");
-    updateAnalytics(data, "image");
+    updateAnalytics(data, "image", sceneOf(selectedImageFile));
     clearStatus();
   } catch (err) {
     setStatus(`Image analysis failed: ${err.message}`, { error: true });
@@ -534,7 +764,7 @@ $("btn-download-annotated").addEventListener("click", () => {
 });
 
 // ==========================================
-// 7. Video Trip (POST /predict/video)
+// 8. Video Trip (POST /predict/video)
 // ==========================================
 const videoInput = $("video-input"), btnAnalyzeVideo = $("btn-analyze-video");
 const videoPreview = $("video-preview"), videoPlaceholder = $("video-placeholder");
@@ -577,7 +807,7 @@ btnAnalyzeVideo.addEventListener("click", async () => {
     $("video-download").href = processedUrl;
     $("frames-info").textContent = `Frames processed: ${data.frames_processed ?? "-"}`;
     $("video-actions").classList.remove("hidden");
-    updateAnalytics(data, "video");
+    updateAnalytics(data, "video", sceneOf(selectedVideoFile));
     clearStatus();
   } catch (err) {
     setStatus(`Video analysis failed: ${err.message}`, { error: true });
@@ -601,7 +831,7 @@ wireDrop("image-drop", pickImage, "image/");
 wireDrop("video-drop", pickVideo, "video/");
 
 // ==========================================
-// 8. Live Drive (WS /ws/live)
+// 9. Live Drive (WS /ws/live)
 // ==========================================
 const btnStartLive = $("btn-start-live"), btnStopLive = $("btn-stop-live");
 const liveOutput = $("live-output"), livePlaceholder = $("live-placeholder");
@@ -636,6 +866,7 @@ function stopLiveStream(keepStatus = false) {
   }
   if (mediaStream) { mediaStream.getTracks().forEach((t) => t.stop()); mediaStream = null; }
   webcamVideo.srcObject = null;
+  saveLog(); // persist last-seen times updated during the trip
   if (!keepStatus) clearStatus();
 }
 
@@ -647,7 +878,7 @@ btnStartLive.addEventListener("click", async () => {
     mediaStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" } }, audio: false });
     webcamVideo.srcObject = mediaStream;
     await webcamVideo.play();
-    liveBaseline = {};
+    liveSession = `live:${Date.now()}`;
     startGpsWatch();
 
     setStatus("Connecting to Azure live stream (cold start may take 20–30s)...", { loading: true });
@@ -665,7 +896,7 @@ btnStartLive.addEventListener("click", async () => {
     ws.onmessage = (event) => {
       const data = JSON.parse(event.data);
       if (data.frame) liveOutput.src = `data:image/jpeg;base64,${data.frame}`;
-      updateAnalytics(data, "live");
+      updateAnalytics(data, "live", liveSession);
       // wait for each processed reply before sending the next frame
       if (liveRunning) requestAnimationFrame(sendLiveFrame);
     };
@@ -687,26 +918,28 @@ btnStartLive.addEventListener("click", async () => {
 btnStopLive.addEventListener("click", () => stopLiveStream(false));
 
 // ==========================================
-// 9. GPS capture (navigator.geolocation + realistic fallback)
+// 10. GPS capture (navigator.geolocation + realistic fallback)
 // ==========================================
 function setGpsStatus(t) { $("gps-status").textContent = "GPS: " + t; }
 function toFix(p) {
   return { lat: p.coords.latitude, lng: p.coords.longitude, acc: Math.round(p.coords.accuracy || 0), src: "device", ts: Date.now() };
 }
-function fallbackFix() {
-  // small jitter so repeated fallback pins don't stack on one point
-  return {
-    lat: FALLBACK_GPS.lat + (Math.random() - 0.5) * 0.006,
-    lng: FALLBACK_GPS.lng + (Math.random() - 0.5) * 0.006,
-    acc: null, src: "fallback", ts: Date.now(),
-  };
+function hashStr(str) {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) h = Math.imul(h ^ str.charCodeAt(i), 16777619);
+  return h >>> 0;
 }
-function getPosition({ fresh = false } = {}) {
-  if (!fresh && gps.last && Date.now() - gps.last.ts < 20000) return Promise.resolve(gps.last);
-  if (!("geolocation" in navigator)) {
-    setGpsStatus(`not supported — using fallback (${FALLBACK_GPS.label})`);
-    return Promise.resolve(fallbackFix());
-  }
+function sceneOf(file) { return `file:${file.name}:${file.size}`; }
+// Simulated position. It is derived from the scene, so re-testing the same file lands on the
+// same point (and merges), while different files get separate pins.
+function fallbackFix(scene) {
+  const h = scene ? hashStr(scene) : 0;
+  const dLat = scene ? ((h & 0xffff) / 0xffff - 0.5) * 0.006 : 0;
+  const dLng = scene ? ((h >>> 16) / 0xffff - 0.5) * 0.006 : 0;
+  return { lat: FALLBACK_GPS.lat + dLat, lng: FALLBACK_GPS.lng + dLng, acc: null, src: "fallback", ts: Date.now() };
+}
+let pendingFix = null; // share one in-flight request between rapid live frames
+function requestFix(maximumAge) {
   return new Promise((resolve) => {
     navigator.geolocation.getCurrentPosition(
       (p) => {
@@ -716,11 +949,25 @@ function getPosition({ fresh = false } = {}) {
       },
       (err) => {
         setGpsStatus(`${err.code === 1 ? "permission denied" : "unavailable"} — using fallback (${FALLBACK_GPS.label})`);
-        resolve(fallbackFix());
+        resolve(null);
       },
-      { enableHighAccuracy: true, timeout: 8000, maximumAge: fresh ? 0 : 15000 }
+      { enableHighAccuracy: true, timeout: 8000, maximumAge }
     );
   });
+}
+async function getPosition({ fresh = false, scene = null, maxAge = 20000 } = {}) {
+  if (!fresh && gps.last && Date.now() - gps.last.ts < maxAge) return gps.last;
+  if (!("geolocation" in navigator)) {
+    setGpsStatus(`not supported — using fallback (${FALLBACK_GPS.label})`);
+    return fallbackFix(scene);
+  }
+  let request;
+  if (fresh) request = requestFix(0);
+  else {
+    if (!pendingFix) pendingFix = requestFix(Math.min(maxAge, 15000)).finally(() => { pendingFix = null; });
+    request = pendingFix;
+  }
+  return (await request) || fallbackFix(scene);
 }
 function startGpsWatch() {
   if (!("geolocation" in navigator) || gps.watchId != null) return;
@@ -736,7 +983,7 @@ function stopGpsWatch() {
 }
 
 // ==========================================
-// 10. Interactive GPS Pothole Map (Leaflet)
+// 11. Interactive GPS Pothole Map (Leaflet)
 // ==========================================
 function setMapTheme(t) {
   if (!mapState.map || !window.L) return;
@@ -773,14 +1020,16 @@ function ensureMap() {
   $("map-locate").click();
 }
 
-function pinIcon(e) {
-  const dominant = ["D40", "D20", "D10", "D00"].find((k) => (e.counts?.[k] || 0) > 0) || "!";
+// dx fans out pins of different classes that share one spot
+function pinIcon(e, dx = 0) {
+  const dominant = e.cls || ["D40", "D20", "D10", "D00"].find((k) => (e.counts?.[k] || 0) > 0) || "!";
+  const badge = e.detections_count > 1 ? `<em class="rg-badge">×${Number(e.detections_count)}</em>` : "";
   return L.divIcon({
     className: "rg-pin-wrap",
-    html: `<div class="rg-pin lvl-${e.level}"><span>${dominant}</span></div>`,
+    html: `<div class="rg-pin lvl-${e.level}"><span>${dominant}</span></div>${badge}`,
     iconSize: [30, 30],
-    iconAnchor: [15, 36],
-    popupAnchor: [0, -34],
+    iconAnchor: [15 - dx, 36],
+    popupAnchor: [dx, -34],
   });
 }
 function popupHtml(e) {
@@ -788,8 +1037,11 @@ function popupHtml(e) {
     .filter((k) => (e.counts?.[k] || 0) > 0)
     .map((k) => `${CLASS_NAME[k]} (${k}) ×${e.counts[k]}`)
     .join("<br>");
-  return `<span class="pop-sev ${e.level}">${e.level}</span><b>${e.score}/100</b><br>${types || "No damage counted"}<br>` +
-    `Condition: ${escapeHtml(e.condition)}<br>${escapeHtml(new Date(e.ts).toLocaleString("en-US"))}<br>` +
+  const seen = e.detections_count > 1 ? `<span class="confirm-badge">Confirmed ×${Number(e.detections_count)}</span><br>` : "";
+  const conf = e.conf != null ? `Max confidence: ${Math.round(e.conf * 100)}%<br>` : "";
+  return `<span class="pop-sev ${e.level}">${e.level}</span><b>${e.score}/100</b><br>${types || "No damage counted"}<br>${seen}${conf}` +
+    `Est. repair: ${money(estimateCost(e.counts).total)} EGP${inBudget(e) ? "" : " (not budgeted)"}<br>` +
+    `Condition: ${escapeHtml(e.condition)}<br>${escapeHtml(new Date(e.lastTs || e.ts).toLocaleString("en-US"))}<br>` +
     `<small>${escapeHtml(SRC_LABEL[e.source] || e.source)} · ${escapeHtml(gpsText(e))}${e.gps === "fallback" ? " (approx.)" : e.acc ? ` ±${e.acc} m` : ""}</small>`;
 }
 
@@ -799,10 +1051,19 @@ function renderMapMarkers(fit = false) {
   if (!mapState.map || !window.L) return;
   mapState.layer.clearLayers();
   mapState.markers.clear();
+  const spots = [];
   pins.slice().reverse().forEach((e) => {
-    const m = L.marker([e.lat, e.lng], { icon: pinIcon(e), title: `${e.level} ${e.score}/100`, riseOnHover: true }).bindPopup(popupHtml(e));
-    mapState.layer.addLayer(m);
-    mapState.markers.set(e.id, m);
+    let spot = spots.find((s) => haversineM(s.lat, s.lng, e.lat, e.lng) <= DEDUP_RADIUS_M);
+    if (!spot) { spot = { lat: e.lat, lng: e.lng, items: [] }; spots.push(spot); }
+    spot.items.push(e);
+  });
+  spots.forEach((spot) => {
+    spot.items.forEach((e, i) => {
+      const dx = (i - (spot.items.length - 1) / 2) * 26;
+      const m = L.marker([e.lat, e.lng], { icon: pinIcon(e, dx), title: `${e.level} ${e.score}/100`, riseOnHover: true }).bindPopup(popupHtml(e));
+      mapState.layer.addLayer(m);
+      mapState.markers.set(e.id, m);
+    });
   });
   if (fit) fitAllMarkers();
 }
@@ -838,7 +1099,7 @@ $("map-locate").addEventListener("click", async () => {
 });
 
 // ==========================================
-// 11. Before / After Road Comparison
+// 12. Before / After Road Comparison
 // ==========================================
 const cmp = { before: null, after: null, beforeUrl: null, afterUrl: null };
 const split = $("split"), splitHandle = $("split-handle");
@@ -909,6 +1170,17 @@ splitHandle.addEventListener("keydown", (e) => {
   e.preventDefault();
 });
 
+// keep the comparison cost row in step with edited unit rates
+function refreshComparisonCost() {
+  const row = document.querySelector('#cmp-body tr[data-row="cost"]');
+  if (!row || !cmp.results) return;
+  const bv = estimateCost(cmp.results.b.counts).total, av = estimateCost(cmp.results.a.counts).total, dv = av - bv;
+  row.children[1].textContent = String(bv);
+  row.children[2].textContent = String(av);
+  row.children[3].textContent = dv > 0 ? `+${dv}` : String(dv);
+  row.children[3].className = dv > 0 ? "up" : dv < 0 ? "down" : "";
+}
+
 async function predictImage(file) {
   const fd = new FormData();
   fd.append("file", file);
@@ -949,6 +1221,9 @@ function renderComparison(b, a, sb, sa) {
   CLASSES.forEach((k) => addRow(`${k} ${CLASS_NAME[k]}`, b.counts?.[k] || 0, a.counts?.[k] || 0));
   addRow("Severity level", sb.level, sa.level, false);
   addRow("Road condition", b.road_condition, a.road_condition, false);
+  addRow("Est. repair cost (EGP)", estimateCost(b.counts).total, estimateCost(a.counts).total);
+  body.lastChild.dataset.row = "cost";
+  cmp.results = { b, a };
   $("cmp-result").classList.remove("hidden");
 }
 
@@ -967,8 +1242,10 @@ $("btn-compare").addEventListener("click", async () => {
     showSplit(`${API_BASE}${b.output_url}`, `${API_BASE}${a.output_url}`);
     renderComparison(b, a, sb, sa);
     clearStatus();
-    await recordEntry({ source: "before", counts: b.counts, condition: b.road_condition, sev: sb, note: "Before/After comparison — BEFORE" });
-    await recordEntry({ source: "after", counts: a.counts, condition: a.road_condition, sev: sa, note: `Before/After comparison — AFTER (${$("cmp-delta").textContent})` });
+    const afterScene = sceneOf(cmp.after);
+    await recordHazards({ source: "before", data: b, sev: sb, scene: sceneOf(cmp.before), note: "Before/After comparison — BEFORE" });
+    showInspection({ source: "after", counts: a.counts, condition: a.road_condition, sev: sa, scene: afterScene });
+    await recordHazards({ source: "after", data: a, sev: sa, scene: afterScene, note: `Before/After comparison — AFTER (${$("cmp-delta").textContent})` });
   } catch (err) {
     setStatus(`Comparison failed: ${err.message}`, { error: true });
   } finally {
@@ -978,7 +1255,7 @@ $("btn-compare").addEventListener("click", async () => {
 });
 
 // ==========================================
-// 12. Export: CSV + PDF Inspection Report
+// 13. Export: CSV + PDF Inspection Report
 // ==========================================
 function updateExportButtons() {
   const none = hazardLog.length === 0;
@@ -1003,14 +1280,28 @@ function exportCSV(entries) {
   };
   const header = ["Timestamp", "Source", "Latitude", "Longitude", "GPS Source", "GPS Accuracy (m)", "Road Condition",
     "Severity Level", "Weighted Severity Score", "D00 Longitudinal Crack", "D10 Transverse Crack", "D20 Alligator Crack",
-    "D40 Pothole", "Total Damages", "Alert", "Note"];
-  const rows = entries.map((e) => [
-    fmtTs(e.ts), SRC_LABEL[e.source] || e.source,
-    e.lat != null ? e.lat.toFixed(6) : "", e.lng != null ? e.lng.toFixed(6) : "",
-    e.gps, e.acc ?? "", e.condition, e.level, e.score,
-    e.counts.D00, e.counts.D10, e.counts.D20, e.counts.D40, e.total, e.alert, e.note,
-  ]);
-  const csv = [header, ...rows].map((r) => r.map(esc).join(",")).join("\r\n");
+    "D40 Pothole", "Total Damages", "Alert", "Note", "Damage Class", "Confirmations", "Max Confidence", "Last Seen",
+    "D00 Cost (EGP)", "D10 Cost (EGP)", "D20 Cost (EGP)", "D40 Cost (EGP)", "Total Repair Cost (EGP)", "Included In Budget"];
+  const rows = entries.map((e) => {
+    const est = estimateCost(e.counts);
+    return [
+      fmtTs(e.ts), SRC_LABEL[e.source] || e.source,
+      e.lat != null ? e.lat.toFixed(6) : "", e.lng != null ? e.lng.toFixed(6) : "",
+      e.gps, e.acc ?? "", e.condition, e.level, e.score,
+      e.counts.D00, e.counts.D10, e.counts.D20, e.counts.D40, e.total, e.alert, e.note,
+      e.cls || "", e.detections_count || 1, e.conf != null ? e.conf.toFixed(3) : "", fmtTs(e.lastTs || e.ts),
+      ...est.lines.map((l) => l.cost), est.total, inBudget(e) ? "Yes" : "No",
+    ];
+  });
+  const budget = estimateCost(sumCounts(entries));
+  const summary = [
+    [],
+    ["Repair Budget Summary (deduplicated)"],
+    ["Damage Class", "Description", "Quantity", "Unit Rate (EGP)", "Cost (EGP)"],
+    ...budget.lines.map((l) => [l.cls, CLASS_NAME[l.cls], l.qty, l.rate, l.cost]),
+    ["TOTAL", "", budget.lines.reduce((s, l) => s + l.qty, 0), "", budget.total],
+  ];
+  const csv = [header, ...rows, ...summary].map((r) => r.map(esc).join(",")).join("\r\n");
   saveBlob(new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8" }), `roadguard_inspection_${fileStamp()}.csv`);
 }
 
@@ -1043,7 +1334,9 @@ async function exportPDF(entries) {
     const { jsPDF } = window.jspdf;
     const doc = new jsPDF({ unit: "pt", format: "a4" });
     const W = doc.internal.pageSize.getWidth(), H = doc.internal.pageSize.getHeight(), M = 32;
-    const latest = entries[0];
+    const latest = lastInspection || entries[0];
+    const latestCost = estimateCost(latest.counts);
+    const logCost = estimateCost(sumCounts(entries));
 
     // header band
     doc.setFillColor(7, 11, 20);
@@ -1078,6 +1371,7 @@ async function exportPDF(entries) {
       ["GPS coordinates", gpsText(latest)],
       ["Road condition", latest.condition],
       ["Weighted severity score", `${latest.score} / 100`],
+      ["Est. repair budget", `EGP ${money(latestCost.total)}`],
     ];
     doc.setFontSize(9.5);
     kv.forEach(([k, v]) => {
@@ -1114,12 +1408,35 @@ async function exportPDF(entries) {
     }
     y += 10;
 
+    // itemized repair cost: latest inspection next to the deduplicated log
+    doc.setFont("helvetica", "bold"); doc.setFontSize(12); doc.setTextColor(15, 23, 42);
+    doc.text("Estimated repair budget (EGP)", M, y);
+    y += 10;
+    const right = [270, 330, 415, 465, W - M - 6]; // right edges of the numeric columns
+    const costRow = (cells, { head = false, bold = false, shade = false } = {}) => {
+      if (head) { doc.setFillColor(15, 23, 42); doc.rect(M, y, W - 2 * M, 16, "F"); }
+      else if (shade) { doc.setFillColor(246, 248, 252); doc.rect(M, y, W - 2 * M, 16, "F"); }
+      doc.setFont("helvetica", head || bold ? "bold" : "normal"); doc.setFontSize(8);
+      if (head) doc.setTextColor(255, 255, 255); else doc.setTextColor(15, 23, 42);
+      doc.text(cells[0], M + 4, y + 11);
+      cells.slice(1).forEach((t, i) => doc.text(t, right[i], y + 11, { align: "right" }));
+      y += 16;
+    };
+    costRow(["Damage class", "Unit rate", "Latest qty", "Latest cost", "Log qty", "Log cost"], { head: true });
+    latestCost.lines.forEach((l, i) => {
+      const g = logCost.lines[i];
+      costRow([`${l.cls}  ${CLASS_NAME[l.cls]}`, money(l.rate), String(l.qty), money(l.cost), String(g.qty), money(g.cost)], { shade: i % 2 === 0 });
+    });
+    const qtyOf = (est) => String(est.lines.reduce((s, l) => s + l.qty, 0));
+    costRow(["TOTAL", "", qtyOf(latestCost), money(latestCost.total), qtyOf(logCost), money(logCost.total)], { bold: true });
+    y += 20;
+
     // aggregate KPI boxes
     const high = entries.filter((e) => e.level === "HIGH").length;
-    const potholes = entries.reduce((s, e) => s + (e.counts.D40 || 0), 0);
+    const potholes = sumCounts(entries).D40;
     const avg = Math.round(entries.reduce((s, e) => s + e.score, 0) / entries.length);
-    const kpis = [["Entries", entries.length], ["High severity", high], ["Potholes (D40)", potholes], ["Avg. severity", `${avg}/100`]];
-    const bw = (W - 2 * M - 3 * 8) / 4;
+    const kpis = [["Entries", entries.length], ["High severity", high], ["Potholes (D40)", potholes], ["Avg. severity", `${avg}/100`], ["Budget (EGP)", money(logCost.total)]];
+    const bw = (W - 2 * M - 4 * 8) / 5;
     kpis.forEach(([label, val], i) => {
       const x = M + i * (bw + 8);
       doc.setFillColor(244, 247, 251);
@@ -1136,8 +1453,9 @@ async function exportPDF(entries) {
     doc.text("Inspection log", M, y);
     y += 10;
     const cols = [
-      { t: "Timestamp", w: 100 }, { t: "Source", w: 46 }, { t: "GPS (lat, lng)", w: 118 }, { t: "Condition", w: 62 },
-      { t: "Severity", w: 52 }, { t: "Score", w: 33 }, { t: "D00", w: 30 }, { t: "D10", w: 30 }, { t: "D20", w: 30 }, { t: "D40", w: 30 },
+      { t: "Timestamp", w: 84 }, { t: "Source", w: 46 }, { t: "GPS (lat, lng)", w: 92 }, { t: "Condition", w: 52 },
+      { t: "Severity", w: 44 }, { t: "Score", w: 28 }, { t: "D00", w: 22 }, { t: "D10", w: 22 }, { t: "D20", w: 22 }, { t: "D40", w: 22 },
+      { t: "Seen", w: 28 }, { t: "Cost EGP", w: 69 },
     ];
     const rowH = 16;
     const drawHeader = () => {
@@ -1153,12 +1471,13 @@ async function exportPDF(entries) {
       if (y + rowH > H - 50) { doc.addPage(); y = M; drawHeader(); }
       if (i % 2 === 0) { doc.setFillColor(246, 248, 252); doc.rect(M, y, W - 2 * M, rowH, "F"); }
       const cells = [fmtTs(e.ts), SRC_LABEL[e.source] || e.source, gpsText(e), e.condition, e.level, String(e.score),
-        String(e.counts.D00), String(e.counts.D10), String(e.counts.D20), String(e.counts.D40)];
+        String(e.counts.D00), String(e.counts.D10), String(e.counts.D20), String(e.counts.D40), `x${e.detections_count || 1}`,
+        `${money(estimateCost(e.counts).total)}${inBudget(e) ? "" : " (excl.)"}`];
       let x = M;
       cells.forEach((txt, ci) => {
         if (ci === 4) { doc.setFont("helvetica", "bold"); doc.setTextColor(...(LEVEL_RGB[e.level] || LEVEL_RGB.LOW)); }
         else { doc.setFont("helvetica", "normal"); doc.setTextColor(15, 23, 42); }
-        doc.setFontSize(7.8);
+        doc.setFontSize(7.2);
         const fit = doc.splitTextToSize(String(txt), cols[ci].w - 6)[0] || "";
         doc.text(fit, x + 4, y + 11);
         x += cols[ci].w;
@@ -1167,12 +1486,14 @@ async function exportPDF(entries) {
     });
 
     // notes
-    if (y + 40 > H - 40) { doc.addPage(); y = M; }
+    if (y + 62 > H - 40) { doc.addPage(); y = M; }
     y += 16;
     doc.setFont("helvetica", "normal"); doc.setFontSize(7.5); doc.setTextColor(91, 107, 133);
     doc.text("* Approximate fallback coordinate (device GPS unavailable or permission denied).", M, y);
     y += 11;
     doc.text("Weighted severity: D40 x35, D20 x25, D00/D10 x10, each scaled by bounding-box area; LOW < 35, MEDIUM 35-64, HIGH >= 65.", M, y);
+    y += 11;
+    doc.text("Budget = detected damages x unit rate (planning estimate). Same class within 5 m is merged; Before scans are excluded.", M, y);
 
     // footer
     const pages = doc.getNumberOfPages();
@@ -1193,9 +1514,12 @@ async function exportPDF(entries) {
 function printReport(entries) {
   const w = window.open("", "_blank");
   if (!w) { setStatus("Pop-up blocked — allow pop-ups to print the PDF report.", { error: true }); return; }
-  const latest = entries[0];
+  const latest = lastInspection || entries[0];
+  const latestCost = estimateCost(latest.counts);
+  const logCost = estimateCost(sumCounts(entries));
+  const costRows = latestCost.lines.map((l, i) => `<tr><td>${l.cls} ${CLASS_NAME[l.cls]}</td><td>${money(l.rate)}</td><td>${l.qty}</td><td>${money(l.cost)}</td><td>${logCost.lines[i].qty}</td><td>${money(logCost.lines[i].cost)}</td></tr>`).join("");
   const color = { LOW: "#10B981", MEDIUM: "#F59E0B", HIGH: "#DC143C" };
-  const rows = entries.map((e) => `<tr><td>${escapeHtml(fmtTs(e.ts))}</td><td>${escapeHtml(SRC_LABEL[e.source] || e.source)}</td><td>${escapeHtml(gpsText(e))}</td><td>${escapeHtml(e.condition)}</td><td style="color:${color[e.level]};font-weight:700">${e.level}</td><td>${e.score}</td><td>${e.counts.D00}</td><td>${e.counts.D10}</td><td>${e.counts.D20}</td><td>${e.counts.D40}</td></tr>`).join("");
+  const rows = entries.map((e) => `<tr><td>${escapeHtml(fmtTs(e.ts))}</td><td>${escapeHtml(SRC_LABEL[e.source] || e.source)}</td><td>${escapeHtml(gpsText(e))}</td><td>${escapeHtml(e.condition)}</td><td style="color:${color[e.level]};font-weight:700">${e.level}</td><td>${e.score}</td><td>${e.counts.D00}</td><td>${e.counts.D10}</td><td>${e.counts.D20}</td><td>${e.counts.D40}</td><td>×${e.detections_count || 1}</td><td>${money(estimateCost(e.counts).total)}${inBudget(e) ? "" : " (excl.)"}</td></tr>`).join("");
   w.document.write(`<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>RoadGuard AI Inspection Report</title>
 <style>body{font-family:Arial,Helvetica,sans-serif;color:#0F172A;margin:28px}h1{margin:0 0 4px;font-size:22px}.meta{color:#5B6B85;font-size:12px;margin-bottom:18px}
 .sum{display:grid;grid-template-columns:180px 1fr;gap:4px 12px;font-size:13px;margin-bottom:18px}.sum b{color:#5B6B85}
@@ -1206,7 +1530,10 @@ tr:nth-child(even) td{background:#F6F8FC}.foot{margin-top:14px;font-size:10px;co
 <div class="sum"><b>Timestamp</b><span>${escapeHtml(fmtTs(latest.ts))}</span><b>GPS coordinates</b><span>${escapeHtml(gpsText(latest))}</span>
 <b>Road condition</b><span>${escapeHtml(latest.condition)}</span><b>Severity level</b><span><span class="pill">${latest.level}</span></span>
 <b>Weighted severity score</b><span>${latest.score} / 100</span><b>Damage breakdown</b><span>D00 ${latest.counts.D00} · D10 ${latest.counts.D10} · D20 ${latest.counts.D20} · D40 ${latest.counts.D40}</span></div>
-<table><thead><tr><th>Timestamp</th><th>Source</th><th>GPS</th><th>Condition</th><th>Severity</th><th>Score</th><th>D00</th><th>D10</th><th>D20</th><th>D40</th></tr></thead><tbody>${rows}</tbody></table>
+<h3>Estimated repair budget (EGP)</h3>
+<table><thead><tr><th>Damage class</th><th>Unit rate</th><th>Latest qty</th><th>Latest cost</th><th>Log qty</th><th>Log cost</th></tr></thead><tbody>${costRows}<tr><td><b>TOTAL</b></td><td></td><td></td><td><b>${money(latestCost.total)}</b></td><td></td><td><b>${money(logCost.total)}</b></td></tr></tbody></table>
+<h3>Inspection log</h3>
+<table><thead><tr><th>Timestamp</th><th>Source</th><th>GPS</th><th>Condition</th><th>Severity</th><th>Score</th><th>D00</th><th>D10</th><th>D20</th><th>D40</th><th>Seen</th><th>Cost EGP</th></tr></thead><tbody>${rows}</tbody></table>
 <p class="foot">* Approximate fallback coordinate. Weighted severity: D40 ×35, D20 ×25, D00/D10 ×10, scaled by bounding-box area; LOW &lt; 35, MEDIUM 35–64, HIGH ≥ 65.</p>
 <script>window.onload=function(){setTimeout(function(){window.print();},250);};<\/script></body></html>`);
   w.document.close();
@@ -1218,9 +1545,31 @@ $("log-export-csv").addEventListener("click", () => exportCSV(filteredEntries())
 $("log-export-pdf").addEventListener("click", () => exportPDF(filteredEntries()));
 
 // ==========================================
-// 13. Boot
+// 14. Model & MLOps Insights + Boot
 // ==========================================
+const insights = $("insights");
+$("btn-insights").addEventListener("click", () => {
+  if (insights.showModal) insights.showModal();
+  else insights.setAttribute("open", "");
+});
+$("insights-close").addEventListener("click", () => {
+  if (insights.close) insights.close();
+  else insights.removeAttribute("open");
+});
+insights.addEventListener("click", (e) => { if (e.target === insights && insights.close) insights.close(); }); // backdrop click
+// show a labelled placeholder until the PNG exists in training_and_mlflow/
+$$(".chart-slot img").forEach((img) => {
+  const missing = () => img.parentElement.classList.add("missing");
+  img.addEventListener("error", missing);
+  if (img.complete && !img.naturalWidth) missing();
+});
+
+rates = loadRates();
+syncRateInputs();
+lastInspection = loadLastInspection();
 hazardLog = loadLog();
+saveLog();
 renderLog();
 renderMapMarkers();
 updateExportButtons();
+renderBudget();
