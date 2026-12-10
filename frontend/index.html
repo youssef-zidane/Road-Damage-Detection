@@ -28,7 +28,7 @@
     </div>
     <div>
       <h1>RoadGuard AI</h1>
-      <p class="subtitle">YOLOv11m (800px) + CLAHE Driver Co-Pilot</p>
+      <p class="subtitle">Dual-Model (YOLOv11m Cracks + YOLOv11s Potholes) Driver Co-Pilot</p>
     </div>
   </div>
   <div class="controls">
@@ -254,83 +254,99 @@
   <button class="nav-btn" data-view="map"><span>🗺️</span>GPS Map</button>
   <button class="nav-btn" data-view="log"><span>⚠️</span>Hazard Log<em id="logCount" class="hidden">0</em></button>
 </nav>
+
 <dialog id="insights" class="insights" aria-labelledby="insights-title">
   <div class="insights-body">
   <div class="insights-head">
     <div>
       <h2 id="insights-title">Model &amp; MLOps Insights</h2>
-      <p class="meta">Training progression tracked with MLflow</p>
+      <p class="meta">Dual-Model Architecture &amp; Training Progression tracked with MLflow</p>
     </div>
     <button id="insights-close" class="btn sm" aria-label="Close insights">✕ Close</button>
   </div>
 
   <div class="gains">
-    <div><b>+11.35 pts</b><small>Overall mAP@50, baseline to final</small></div>
-    <div><b>+37.19 pts</b><small>Pothole (D40), baseline to final</small></div>
+    <div><b>+11.35 pts</b><small>Crack Specialist mAP@50 (57.50% → 68.85%)</small></div>
+    <div><b>88.00% mAP@50</b><small>Pothole Specialist (D40) · +45.7 pts over baseline</small></div>
   </div>
 
-  <h3>Training progression</h3>
+  <h3>Training progression (4 MLflow Runs)</h3>
   <div class="runs">
     <article class="run">
       <small>Run 1</small>
       <h4>YOLOv11n Baseline</h4>
-      <p class="meta">640px</p>
+      <p class="meta">640px · RDD2022</p>
       <div class="metric-bar"><span>Overall mAP@50</span><b>57.50%</b><div><i style="width:57.50%"></i></div></div>
       <div class="metric-bar pothole"><span>Pothole (D40)</span><b>42.70%</b><div><i style="width:42.70%"></i></div></div>
     </article>
     <article class="run">
       <small>Run 2</small>
       <h4>YOLOv11s Scaled</h4>
-      <p class="meta">640px</p>
-      <div class="metric-bar"><span>Overall mAP@50</span><b>63.20%</b><div><i style="width:63.20%"></i></div></div>
-      <div class="metric-bar pothole"><span>Pothole (D40)</span><b>52.60%</b><div><i style="width:52.60%"></i></div></div>
+      <p class="meta">640px · RDD2022</p>
+      <div class="metric-bar"><span>Overall mAP@50</span><b>63.47%</b><div><i style="width:63.47%"></i></div></div>
+      <div class="metric-bar pothole"><span>Pothole (D40)</span><b>51.30%</b><div><i style="width:51.30%"></i></div></div>
     </article>
     <article class="run final">
-      <small>Run 3</small>
-      <h4>YOLOv11m Final</h4>
-      <p class="meta">CLAHE + Class Balancing + 800px + TTA</p>
-      <div class="metric-bar"><span>Overall mAP@50</span><b>68.85%</b><div><i style="width:68.85%"></i></div></div>
-      <div class="metric-bar pothole"><span>Pothole (D40)</span><b>79.89%</b><div><i style="width:79.89%"></i></div></div>
+      <small>Run 3 · Production Crack Model</small>
+      <h4>YOLOv11m Crack Specialist</h4>
+      <p class="meta">LAB CLAHE + Class Balancing + 800px + TTA</p>
+      <div class="metric-bar"><span>Cracks mAP@50 (Dev / Prod)</span><b>68.85% / 68.6%</b><div><i style="width:68.85%"></i></div></div>
+      <div class="metric-bar pothole"><span>Alligator Crack (D20)</span><b>72.35%</b><div><i style="width:72.35%"></i></div></div>
+    </article>
+    <article class="run final">
+      <small>Run 4 · Production Pothole Model</small>
+      <h4>YOLOv11s Pothole Specialist</h4>
+      <p class="meta">Roboflow Pothole-10 · D40 Exclusive + DamageTracker</p>
+      <div class="metric-bar pothole"><span>Pothole (D40) mAP@50</span><b>88.00%</b><div><i style="width:88.00%"></i></div></div>
+      <div class="metric-bar"><span>F1-Score (P: 84.8% · R: 83.0%)</span><b>0.84</b><div><i style="width:84.00%"></i></div></div>
     </article>
   </div>
 
-  <h3>Final model: per-class results</h3>
+  <h3>Production dual-model per-class results</h3>
   <div class="per-class">
-    <div class="metric-bar"><span>Pothole (D40)</span><b>79.89%</b><div><i style="width:79.89%"></i></div></div>
-    <div class="metric-bar"><span>Alligator Crack (D20)</span><b>72.35%</b><div><i style="width:72.35%"></i></div></div>
-    <div class="metric-bar"><span>Longitudinal Crack (D00)</span><b>61.70%</b><div><i style="width:61.70%"></i></div></div>
-    <div class="metric-bar"><span>Transverse Crack (D10)</span><b>61.43%</b><div><i style="width:61.43%"></i></div></div>
+    <div class="metric-bar pothole"><span>Pothole (D40 — Specialist Model)</span><b>88.00%</b><div><i style="width:88.00%"></i></div></div>
+    <div class="metric-bar"><span>Alligator Crack (D20 — Crack Model)</span><b>72.35%</b><div><i style="width:72.35%"></i></div></div>
+    <div class="metric-bar"><span>Longitudinal Crack (D00 — Crack Model)</span><b>61.73%</b><div><i style="width:61.73%"></i></div></div>
+    <div class="metric-bar"><span>Transverse Crack (D10 — Crack Model)</span><b>61.43%</b><div><i style="width:61.43%"></i></div></div>
   </div>
 
   <h3>Why these techniques</h3>
   <div class="why">
     <article>
-      <h4>CLAHE preprocessing</h4>
-      <p>Contrast Limited Adaptive Histogram Equalization raises contrast tile by tile, so cracks and potholes stay visible in shadows and low light. The contrast limit keeps asphalt grain and sensor noise from being over-amplified.</p>
+      <h4>Dual-Model Routing + LAB CLAHE</h4>
+      <p>Thin cracks need 800px resolution and LAB lightness-channel CLAHE to stand out in shadows without distorting asphalt colors, while a dedicated YOLOv11s Pothole Specialist boosts D40 detection to 88.0% mAP@50.</p>
     </article>
     <article>
-      <h4>Test-Time Augmentation (TTA)</h4>
-      <p>The model predicts on flipped and rescaled copies of each image and merges the results. This helps recover small or faint damage, at the cost of slower inference.</p>
+      <h4>Motion-Aware DamageTracker</h4>
+      <p>Deduplicates cross-model detections (IoU ≥ 0.70), predicts motion via EMA velocity, and requires 2 consecutive hits before confirming hazards in live video streams.</p>
     </article>
   </div>
 
   <h3>Experiment charts</h3>
   <div class="charts">
     <figure>
-      <div class="chart-slot"><img src="../training_and_mlflow/BoxF1_curve.png" alt="F1-Confidence Curve"><p>Add <code>F1-Confidence Curve</code></p></div>
-      <figcaption>F1-Confidence Curve</figcaption>
+      <div class="chart-slot"><img src="../training_and_mlflow/per_class_progression_chart.png" alt="4-Model Progression Chart"><p>Add <code>4-Model Progression Chart</code></p></div>
+      <figcaption>4-Model Progression (Baseline → Dual-Model)</figcaption>
     </figure>
     <figure>
-      <div class="chart-slot"><img src="../training_and_mlflow/BoxP_curve.png" alt="Precision-Confidence Curve"><p>Add <code>Precision-Confidence Curve</code></p></div>
-      <figcaption>Precision-Confidence Curve</figcaption>
+      <div class="chart-slot"><img src="../training_and_mlflow/pothole_BoxPR_curve.png" alt="Pothole Specialist PR Curve"><p>Add <code>Pothole Specialist PR Curve</code></p></div>
+      <figcaption>Pothole Specialist PR Curve (88.0% mAP@50)</figcaption>
     </figure>
     <figure>
-      <div class="chart-slot"><img src="../training_and_mlflow/confusion_matrix_normalized.png" alt="Confusion matrix"><p>Add <code>Confusion matrix</code></p></div>
-      <figcaption>Confusion matrix</figcaption>
+      <div class="chart-slot"><img src="../training_and_mlflow/pothole_confusion_matrix_normalized.png" alt="Pothole Specialist Confusion Matrix"><p>Add <code>Pothole Confusion Matrix</code></p></div>
+      <figcaption>Pothole Specialist Confusion Matrix (96% Recall)</figcaption>
     </figure>
     <figure>
-      <div class="chart-slot"><img src="../training_and_mlflow/BoxPR_curve.png" alt="Precision-Recall curve"><p>Add <code>Precision-Recall curve</code></p></div>
-      <figcaption>Precision-Recall curve</figcaption>
+      <div class="chart-slot"><img src="../training_and_mlflow/confusion_matrix_normalized.png" alt="Crack Specialist Confusion matrix"><p>Add <code>Crack Confusion matrix</code></p></div>
+      <figcaption>Crack Specialist Confusion Matrix</figcaption>
+    </figure>
+    <figure>
+      <div class="chart-slot"><img src="../training_and_mlflow/BoxPR_curve.png" alt="Crack Specialist Precision-Recall curve"><p>Add <code>Crack Precision-Recall curve</code></p></div>
+      <figcaption>Crack Specialist Precision-Recall Curve</figcaption>
+    </figure>
+    <figure>
+      <div class="chart-slot"><img src="../training_and_mlflow/BoxF1_curve.png" alt="Crack Specialist F1-Confidence Curve"><p>Add <code>Crack F1-Confidence Curve</code></p></div>
+      <figcaption>Crack Specialist F1-Confidence Curve</figcaption>
     </figure>
   </div>
   </div>

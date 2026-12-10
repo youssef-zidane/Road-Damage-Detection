@@ -301,7 +301,7 @@ function loadLastInspection() {
   } catch (e) { return null; }
 }
 
-// great-circle distance in meters
+
 function haversineM(lat1, lng1, lat2, lng2) {
   const R = 6371000, rad = Math.PI / 180;
   const dLat = (lat2 - lat1) * rad, dLng = (lng2 - lng1) * rad;
@@ -310,9 +310,7 @@ function haversineM(lat1, lng1, lat2, lng2) {
 }
 function isTrustedFix(e) { return e.gps === "device" && e.acc != null && e.acc <= GPS_TRUST_ACC_M; }
 
-// Nearest record of the same class within DEDUP_RADIUS_M.
-// Accurate device fixes merge on distance alone. Simulated or coarse fixes (desktop testing)
-// carry no real position, so they also require the same scene (same file or same live session).
+
 function findDuplicate(rec) {
   if (!rec.cls || rec.lat == null) return null;
   const era = (e) => (e.source === "before" ? "before" : "current");
