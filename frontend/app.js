@@ -39,6 +39,11 @@ let currentSource = null;
 let lastInspection = null;         // most recent scan, used by the PDF summary
 let lastSig = "";                  // signature of the last announced hazard set
 
+function getConfThreshold() {
+  const el = $("conf-slider");
+  return el ? parseFloat(el.value) || 0.33 : 0.33;
+}
+
 // ==========================================
 // 1. Theme (Dark "Midnight Cockpit" / Light "Daylight Studio")
 // ==========================================
@@ -301,7 +306,6 @@ function loadLastInspection() {
   } catch (e) { return null; }
 }
 
-
 function haversineM(lat1, lng1, lat2, lng2) {
   const R = 6371000, rad = Math.PI / 180;
   const dLat = (lat2 - lat1) * rad, dLng = (lng2 - lng1) * rad;
@@ -309,7 +313,6 @@ function haversineM(lat1, lng1, lat2, lng2) {
   return 2 * R * Math.asin(Math.min(1, Math.sqrt(a)));
 }
 function isTrustedFix(e) { return e.gps === "device" && e.acc != null && e.acc <= GPS_TRUST_ACC_M; }
-
 
 function findDuplicate(rec) {
   if (!rec.cls || rec.lat == null) return null;
@@ -711,13 +714,15 @@ imageInput.addEventListener("change", () => pickImage(imageInput.files[0]));
 btnAnalyzeImage.addEventListener("click", async () => {
   if (!selectedImageFile) return;
   getCtx(); // unlock audio from this tap
+  const conf = getConfThreshold();
   const formData = new FormData();
   formData.append("file", selectedImageFile);
+  formData.append("conf", conf);
   btnAnalyzeImage.disabled = true;
   setScanning("vp-image", true);
-  setStatus("Analyzing image on Azure (first request may take 20–30s on cold start)...", { loading: true });
+  setStatus(`Analyzing image at ${Math.round(conf * 100)}% confidence...`, { loading: true });
   try {
-    const res = await fetch(`${API_BASE}/predict/image`, { method: "POST", body: formData });
+    const res = await fetch(`${API_BASE}/predict/image?conf=${conf}`, { method: "POST", body: formData });
     if (!res.ok) {
       const errData = await res.json().catch(() => ({}));
       throw new Error(errData.detail || `Server error (${res.status})`);
@@ -787,13 +792,15 @@ videoInput.addEventListener("change", () => pickVideo(videoInput.files[0]));
 btnAnalyzeVideo.addEventListener("click", async () => {
   if (!selectedVideoFile) return;
   getCtx();
+  const conf = getConfThreshold();
   const formData = new FormData();
   formData.append("file", selectedVideoFile);
+  formData.append("conf", conf);
   btnAnalyzeVideo.disabled = true;
   setScanning("vp-video", true);
-  setStatus("Processing video on Azure CPU — this may take up to a few minutes depending on clip length...", { loading: true });
+  setStatus(`Processing video at ${Math.round(conf * 100)}% confidence...`, { loading: true });
   try {
-    const res = await fetch(`${API_BASE}/predict/video`, { method: "POST", body: formData });
+    const res = await fetch(`${API_BASE}/predict/video?conf=${conf}`, { method: "POST", body: formData });
     if (!res.ok) {
       const errData = await res.json().catch(() => ({}));
       throw new Error(errData.detail || `Server error (${res.status})`);
@@ -880,7 +887,7 @@ btnStartLive.addEventListener("click", async () => {
     startGpsWatch();
 
     setStatus("Connecting to Azure live stream (cold start may take 20–30s)...", { loading: true });
-    ws = new WebSocket(WS_URL);
+    ws = new WebSocket(`${WS_URL}?conf=${getConfThreshold()}`);
 
     ws.onopen = () => {
       liveRunning = true;
@@ -1180,9 +1187,11 @@ function refreshComparisonCost() {
 }
 
 async function predictImage(file) {
+  const conf = getConfThreshold();
   const fd = new FormData();
   fd.append("file", file);
-  const res = await fetch(`${API_BASE}/predict/image`, { method: "POST", body: fd });
+  fd.append("conf", conf);
+  const res = await fetch(`${API_BASE}/predict/image?conf=${conf}`, { method: "POST", body: fd });
   if (!res.ok) {
     const errData = await res.json().catch(() => ({}));
     throw new Error(errData.detail || `Server error (${res.status})`);
@@ -1543,7 +1552,7 @@ $("log-export-csv").addEventListener("click", () => exportCSV(filteredEntries())
 $("log-export-pdf").addEventListener("click", () => exportPDF(filteredEntries()));
 
 // ==========================================
-// 14. Model & MLOps Insights + Boot
+// 14. Model & MLOps Insights + Threshold Slider + Boot
 // ==========================================
 const insights = $("insights");
 $("btn-insights").addEventListener("click", () => {
@@ -1561,6 +1570,51 @@ $$(".chart-slot img").forEach((img) => {
   img.addEventListener("error", missing);
   if (img.complete && !img.naturalWidth) missing();
 });
+
+const confSlider = $("conf-slider");
+const confValue = $("conf-value");
+const confBadge = $("conf-badge");
+const confHint = $("conf-hint");
+const confReset = $("conf-reset");
+
+function updateThresholdUI(val) {
+  const num = parseFloat(val);
+  const pct = Math.round(num * 100);
+  if (confValue) confValue.textContent = pct + "%";
+
+  if (pct === 33) {
+    confBadge.textContent = "33% · Optimal";
+    confBadge.className = "badge neutral";
+    confHint.textContent = "Best F1-score balance (0.33)";
+  } else if (pct < 33) {
+    confBadge.textContent = `${pct}% · High Recall`;
+    confBadge.className = "badge fair";
+    confHint.textContent = "Lower threshold: catches faint cracks, higher false positives";
+  } else {
+    confBadge.textContent = `${pct}% · High Precision`;
+    confBadge.className = "badge good";
+    confHint.textContent = "Strict threshold: fewer false alarms, may miss thin cracks";
+  }
+
+  if (liveRunning && ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({ conf: num }));
+  }
+}
+
+if (confSlider) {
+  confSlider.addEventListener("input", (e) => updateThresholdUI(e.target.value));
+  confSlider.addEventListener("change", () => {
+    if (selectedImageFile && !btnAnalyzeImage.disabled) btnAnalyzeImage.click();
+  });
+}
+
+if (confReset) {
+  confReset.addEventListener("click", () => {
+    confSlider.value = "0.33";
+    updateThresholdUI("0.33");
+    if (selectedImageFile && !btnAnalyzeImage.disabled) btnAnalyzeImage.click();
+  });
+}
 
 rates = loadRates();
 syncRateInputs();

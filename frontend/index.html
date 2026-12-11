@@ -192,6 +192,31 @@
   </section>
 
   <aside class="panel">
+    <!-- CONFIDENCE THRESHOLD SLIDER -->
+    <div class="card threshold-card">
+      <div class="panel-head">
+        <h2>Confidence Threshold</h2>
+        <span id="conf-badge" class="badge neutral">33% · Optimal</span>
+      </div>
+      <div class="row" style="align-items: center; gap: 10px; margin: 10px 0 6px;">
+        <input
+          type="range"
+          id="conf-slider"
+          min="0.10"
+          max="0.90"
+          step="0.01"
+          value="0.33"
+          aria-label="Confidence threshold"
+          style="flex: 1; accent-color: #00E5FF; cursor: pointer;"
+        >
+        <strong id="conf-value" style="min-width: 44px; text-align: right;">33%</strong>
+      </div>
+      <div class="row" style="justify-content: space-between; align-items: center;">
+        <p class="meta" id="conf-hint" style="margin: 0;">Best F1-score balance (0.33)</p>
+        <button type="button" class="link" id="conf-reset" style="font-size: 12px;">Reset 33%</button>
+      </div>
+    </div>
+
     <div class="card gauge-card">
       <div class="panel-head"><h2>Road Safety</h2><span id="condition-badge" class="badge neutral">Waiting</span></div>
       <div class="gauge" id="gauge" data-state="idle">
